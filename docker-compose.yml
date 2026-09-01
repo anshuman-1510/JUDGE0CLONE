@@ -1,0 +1,130 @@
+version: "3.9"
+
+x-sandbox-volume: &sandbox-volume
+  "${SANDBOX_ROOT}:${SANDBOX_ROOT}"
+
+services:
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_USER: judge0
+      POSTGRES_PASSWORD: judge0
+      POSTGRES_DB: judge0
+
+    volumes:
+      - judge0_pgdata:/var/lib/postgresql/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U judge0 -d judge0"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+    ports:
+      - "127.0.0.1:5432:5432"
+
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+
+  migrate:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api
+
+    env_file:
+      - .env
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+    command:
+      - node
+      - dist/db/migrate.js
+
+    restart: "no"
+
+
+  server:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api
+
+    restart: unless-stopped
+
+    env_file:
+      - .env
+
+    ports:
+      - "2358:2358"
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+      redis:
+        condition: service_healthy
+
+      migrate:
+        condition: service_completed_successfully
+
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "require('http').get('http://localhost:2358/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+
+  worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.worker
+
+    restart: unless-stopped
+
+    env_file:
+      - .env
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+      redis:
+        condition: service_healthy
+
+      migrate:
+        condition: service_completed_successfully
+
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - *sandbox-volume
+
+    deploy:
+      replicas: 2
+
+
+volumes:
+  judge0_pgdata:
